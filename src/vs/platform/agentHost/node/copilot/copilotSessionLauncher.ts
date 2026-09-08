@@ -101,12 +101,6 @@ export function toSdkReasoningEffort(effort: AgentHostReasoningEffort | undefine
 const ContextTiers = ['default', 'long_context'] as const;
 const AGENT_HOST_COPILOT_CLIENT_NAME = 'vscode-agent-host';
 
-/**
- * The SDK's CAPI options widened with `autoTier`. The published SDK types still declare only
- * `enableWebSocketResponses`; drop the widening once they catch up.
- */
-type CapiSessionOptionsWithAutoTier = NonNullable<SessionConfig['capi']> & { autoTier?: AutoModeTier };
-
 type UserInputHandler = NonNullable<SessionConfig['onUserInputRequest']>;
 type UserInputRequest = Parameters<UserInputHandler>[0];
 type UserInputInvocation = Parameters<UserInputHandler>[1];
@@ -274,11 +268,6 @@ export interface ICopilotCreateSessionLaunchPlan extends ICopilotSessionLaunchBa
 	readonly model: ModelSelection | undefined;
 	readonly longContextWindow?: number;
 	readonly freeLongContext?: boolean;
-	/**
-	 * The Auto routing profile to send, already resolved against the gate. Frozen here so the profile
-	 * the runtime receives always matches the one the caller persists.
-	 */
-	readonly autoTier?: AutoModeTier;
 }
 
 export interface ICopilotResumeSessionLaunchPlan extends ICopilotSessionLaunchBase {
@@ -288,7 +277,6 @@ export interface ICopilotResumeSessionLaunchPlan extends ICopilotSessionLaunchBa
 		readonly model: ModelSelection | undefined;
 		readonly longContextWindow?: number;
 		readonly freeLongContext?: boolean;
-		readonly autoTier?: AutoModeTier;
 	};
 }
 
@@ -466,8 +454,7 @@ export function getCopilotContextTier(model: ModelSelection | undefined, longCon
 }
 
 /**
- * The Auto routing profile ("Optimize for") a session should launch with. Only the Auto model routes
- * per turn, so a profile left on another model by an earlier selection is ignored.
+ * The Auto routing preference ("Optimize for"). Profiles left on concrete models are ignored.
  */
 export function getCopilotAutoTier(model: ModelSelection | undefined): AutoModeTier | undefined {
 	if (!isAutoModel(model?.id)) {
@@ -490,7 +477,7 @@ export function resolveCopilotAutoTier(model: ModelSelection | undefined, config
 		logService.trace(`[Copilot:${sessionId}] Auto routing profiles are disabled; ignoring '${tier}'`);
 		return undefined;
 	}
-	logService.info(`[Copilot:${sessionId}] Launching Auto session with the '${tier}' routing profile`);
+	logService.info(`[Copilot:${sessionId}] Using Auto routing preference '${tier}'`);
 	return tier;
 }
 
@@ -498,12 +485,11 @@ export function resolveCopilotAutoTier(model: ModelSelection | undefined, config
  * The CAPI session options for a routing profile. Omitting `capi` entirely, rather than sending an
  * empty profile, is what leaves the runtime on its default routing.
  */
-export function toSdkCapiSessionOptions(autoTier: AutoModeTier | undefined): Pick<SessionConfig, 'capi'> {
+function toSdkCapiSessionOptions(autoTier: AutoModeTier | undefined): Pick<SessionConfig, 'capi'> {
 	if (autoTier === undefined) {
 		return {};
 	}
-	const capi: CapiSessionOptionsWithAutoTier = { autoTier };
-	return { capi };
+	return { capi: { autoTier } };
 }
 
 /**
@@ -655,7 +641,6 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				model: fallbackPlan.fallback.model,
 				longContextWindow: fallbackPlan.fallback.longContextWindow,
 				freeLongContext: fallbackPlan.fallback.freeLongContext,
-				autoTier: fallbackPlan.fallback.autoTier,
 			}, fallbackConfig, sandboxConfig);
 			this._sessionOpenTelemetry.sdkResumeFallbackCreated(session);
 			this._logService.info(`[Copilot:${plan.sessionId}] Fallback createSession succeeded`);
@@ -683,9 +668,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			model: plan.model?.id,
 			reasoningEffort: resolveCopilotReasoningEffort(plan.model, this._configurationService, this._logService, plan.sessionId),
 			contextTier: getCopilotContextTier(plan.model, plan.longContextWindow, plan.freeLongContext),
-			// Create-time only. Taken from the plan rather than resolved again, so the profile sent
-			// always matches the one the caller persists.
-			...toSdkCapiSessionOptions(plan.autoTier),
+			...toSdkCapiSessionOptions(resolveCopilotAutoTier(plan.model, this._configurationService, this._logService, plan.sessionId)),
 			...(plan.resolvedAgentName ? { agent: plan.resolvedAgentName } : {}),
 			workingDirectory: plan.workingDirectory?.fsPath,
 		}));

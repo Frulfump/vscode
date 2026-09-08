@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotClient, CopilotSession, ReasoningSummary, Verbosity } from '@github/copilot-sdk';
+import type { CopilotClient, CopilotSession, ReasoningSummary, SessionConfig, Verbosity } from '@github/copilot-sdk';
 import assert from 'assert';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
@@ -22,7 +22,7 @@ import { toClientPluginMcpDefaultCwdsMeta } from '../../common/meta/clientPlugin
 import { CopilotCliConfigKey, copilotCliConfigSchema } from '../../common/copilotCliConfig.js';
 import type { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
 import { reasoningEffortLevels } from '../../common/reasoningEffort.js';
-import { autoModeTiers, type AutoModeTier } from '../../common/autoModeTiers.js';
+import { autoModeTiers } from '../../common/autoModeTiers.js';
 import { SEMANTIC_SEARCH_TOOL_NAME } from '../../common/semanticSearchConstants.js';
 import { CustomizationType, McpServerStatus, type ClientPluginCustomization, type ModelSelection } from '../../common/state/protocol/state.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../common/toolSearchConstants.js';
@@ -1519,34 +1519,34 @@ suite('CopilotSessionLauncher resume config', () => {
 	});
 });
 
-/**
- * The routing profile is a create-time option: the runtime fixes it for the session's lifetime and
- * restores it on cold resume, so re-sending it on resume would collide with the resident one.
- */
+/** Resume preserves runtime-owned routing state; a turn's selection is applied through setModel. */
 suite('CopilotSessionLauncher auto tier', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	/** Launches a session and returns the `capi` options the SDK was called with. */
-	async function capiOptionsFor(kind: 'create' | 'resume', autoTier: AutoModeTier | undefined): Promise<unknown> {
-		let capi: unknown = 'not-called';
+	async function capiOptionsFor(kind: 'create' | 'resume' | 'fallback', model: ModelSelection | undefined, enabled = true): Promise<SessionConfig['capi'][]> {
+		const capiCalls: SessionConfig['capi'][] = [];
 		const session = {
 			sessionId: 'session-1',
 			on: () => () => { },
 			disconnect: async () => { },
 			rpc: { options: { update: async () => ({ success: true }) } },
 		} as unknown as CopilotSession;
-		const client = {
-			createSession: async (config: { capi?: unknown }) => {
-				capi = config.capi;
+		const client: Pick<CopilotClient, 'createSession' | 'resumeSession'> = {
+			createSession: async config => {
+				capiCalls.push(config.capi);
 				return session;
 			},
-			resumeSession: async (_sessionId: string, config: { capi?: unknown }) => {
-				capi = config.capi;
+			resumeSession: async (_sessionId, config) => {
+				capiCalls.push(config?.capi);
+				if (kind === 'fallback') {
+					throw Object.assign(new Error('Session has no events'), { code: -32603 });
+				}
 				return session;
 			},
-		} as unknown as Pick<CopilotClient, 'createSession' | 'resumeSession'>;
-		const launcher = createTestLauncher();
+		};
+		const launcher = createTestLauncher(undefined, { [CopilotCliConfigKey.AutoModeTiers]: enabled });
 		const base = {
 			client,
 			sessionId: 'session-1',
@@ -1558,8 +1558,8 @@ suite('CopilotSessionLauncher auto tier', () => {
 			githubToken: undefined,
 		};
 		const plan: CopilotSessionLaunchPlan = kind === 'create'
-			? { ...base, kind: 'create', model: { id: 'auto' }, autoTier }
-			: { ...base, kind: 'resume', fallback: { model: { id: 'auto' }, autoTier } };
+			? { ...base, kind: 'create', model }
+			: { ...base, kind: 'resume', fallback: { model } };
 
 		const sessions = new DisposableStore();
 		try {
@@ -1568,20 +1568,33 @@ suite('CopilotSessionLauncher auto tier', () => {
 			sessions.dispose();
 			await launcher.disposeByokProxyHandle();
 		}
-		return capi;
+		return capiCalls;
 	}
 
-	test('sends the plan profile verbatim on create, and never on resume', async () => {
+	test('resolves the selected preference behind the gate when creating a session', async () => {
+		const model: ModelSelection = { id: 'auto', config: { tier: 'intelligence' } };
 		assert.deepStrictEqual(
 			[
-				// Sent exactly as frozen. The launcher must not resolve it again against the live gate.
-				await capiOptionsFor('create', 'intelligence'),
-				// No profile: omitted entirely, so a runtime without the contract never sees the field.
+				await capiOptionsFor('create', model),
+				await capiOptionsFor('create', model, false),
+				await capiOptionsFor('create', { id: 'auto' }),
+				await capiOptionsFor('create', { id: 'gpt-5', config: { tier: 'intelligence' } }),
+				await capiOptionsFor('create', { id: 'auto', config: { tier: 'max' } }),
 				await capiOptionsFor('create', undefined),
-				// Resume keeps whatever profile the runtime journaled for the session.
-				await capiOptionsFor('resume', 'intelligence'),
 			],
-			[{ autoTier: 'intelligence' }, undefined, undefined]
+			[[{ autoTier: 'intelligence' }], [undefined], [undefined], [undefined], [undefined], [undefined]]
+		);
+	});
+
+	test('preserves runtime routing state on resume and resolves the preference for an empty-session fallback', async () => {
+		const model: ModelSelection = { id: 'auto', config: { tier: 'efficiency' } };
+		assert.deepStrictEqual(
+			[
+				await capiOptionsFor('resume', model),
+				await capiOptionsFor('fallback', model),
+				await capiOptionsFor('fallback', model, false),
+			],
+			[[undefined], [undefined, { autoTier: 'efficiency' }], [undefined, undefined]]
 		);
 	});
 });
