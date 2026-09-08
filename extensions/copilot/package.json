@@ -4406,17 +4406,6 @@
               "advanced"
             ]
           },
-          "github.copilot.chat.autoModeTierOverride": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "default": null,
-            "markdownDescription": "%github.copilot.config.chat.autoModeTierOverride%",
-            "tags": [
-              "advanced"
-            ]
-          },
           "github.copilot.chat.anthropic.promptCaching.extendedTtl": {
             "type": "boolean",
             "default": false,
@@ -5087,15 +5076,6 @@
             "markdownDescription": "%github.copilot.config.cli.autoModel.enabled%",
             "tags": [
               "advanced"
-            ]
-          },
-          "github.copilot.chat.autoMode.tiers.enabled": {
-            "type": "boolean",
-            "default": false,
-            "markdownDescription": "%github.copilot.config.chat.autoMode.tiers.enabled%",
-            "tags": [
-              "advanced",
-              "onExp"
             ]
           },
           "github.copilot.chat.agent.modelDetails.enabled": {

@@ -71,7 +71,7 @@ export const CopilotAutoModeTiersEnabledSettingId = 'github.copilot.chat.autoMod
 
 export const CopilotAutoModeTierOverrideSettingId = 'github.copilot.chat.autoModeTierOverride';
 
-/** Shared with the Copilot extension's Auto "Optimize for" picker. */
+/** Applied to the shared setting's default by the workbench configuration service. */
 export const AutoModeTiersExperimentName = 'copilotchat.autoModeTiersEnabled';
 
 export const CopilotSubagentModelGuidanceEnabledSettingId = 'chat.copilot.subagentModelGuidance.enabled';
