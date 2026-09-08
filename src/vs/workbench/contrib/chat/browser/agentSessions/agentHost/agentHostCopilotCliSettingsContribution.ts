@@ -8,9 +8,10 @@ import { autorun } from '../../../../../../base/common/observable.js';
 import { isObject } from '../../../../../../base/common/types.js';
 import { IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
-import { AgentHostAutoModeTiersEnabledSettingId, AgentHostCopilotModelCapabilityOverridesSettingId, AgentHostCopilotSdkLogLevelSettingId, AgentHostMultiTurnContextRoutingEnabledSettingId, AgentHostOpus48PromptEnabledSettingId, AgentHostReasoningSummaryEnabledSettingId, AgentHostShellToolInitScriptEnabledSettingId, AgentHostToolSearchDeferThresholdSettingId, AgentHostToolSearchEnabledSettingId, CopilotCliConfigKey, CopilotSubagentModelGuidanceEnabledSettingId, normalizeToolSearchDeferThreshold, type CopilotCliModelCapabilityOverrides, type CopilotSdkLogLevelSetting } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
-import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { AgentHostCopilotModelCapabilityOverridesSettingId, AgentHostCopilotSdkLogLevelSettingId, AgentHostMultiTurnContextRoutingEnabledSettingId, AgentHostOpus48PromptEnabledSettingId, AgentHostReasoningSummaryEnabledSettingId, AgentHostShellToolInitScriptEnabledSettingId, AgentHostToolSearchDeferThresholdSettingId, AgentHostToolSearchEnabledSettingId, AutoModeTiersExperimentName, CopilotAutoModeTierOverrideSettingId, CopilotAutoModeTiersEnabledSettingId, CopilotCliConfigKey, CopilotSubagentModelGuidanceEnabledSettingId, normalizeToolSearchDeferThreshold, type CopilotCliModelCapabilityOverrides, type CopilotSdkLogLevelSetting } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
+import { IConfigurationService, isConfigured } from '../../../../../../platform/configuration/common/configuration.js';
 import { IWorkbenchContribution } from '../../../../../../workbench/common/contributions.js';
+import { IWorkbenchAssignmentService } from '../../../../../services/assignment/common/assignmentService.js';
 import { AgentHostRootConfigForwarder, type IForwardedRootConfigKey } from './agentHostRootConfigForwarder.js';
 
 /**
@@ -29,6 +30,7 @@ export class AgentHostCopilotCliSettingsContribution extends Disposable implemen
 		@IAgentHostService agentHostService: IAgentHostService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IAgentHostEnablementService private readonly _agentHostEnablementService: IAgentHostEnablementService,
+		@IWorkbenchAssignmentService private readonly _assignmentService: IWorkbenchAssignmentService,
 	) {
 		super();
 
@@ -65,8 +67,24 @@ export class AgentHostCopilotCliSettingsContribution extends Disposable implemen
 			},
 			{
 				key: CopilotCliConfigKey.AutoModeTiers,
-				computeValue: () => this._configurationService.getValue<boolean>(AgentHostAutoModeTiersEnabledSettingId) === true,
-				registerTriggers: (store, push) => this._pushOnSettingChange(store, push, AgentHostAutoModeTiersEnabledSettingId),
+				computeValue: async () => {
+					const configured = this._getConfiguredAutoModeTiers();
+					if (configured !== undefined) {
+						return configured;
+					}
+					const treatment = await this._assignmentService.getTreatment<boolean>(AutoModeTiersExperimentName);
+					// Read after the await so a settings change cannot be overwritten by an older lookup.
+					return (this._getConfiguredAutoModeTiers() ?? treatment ?? this._configurationService.getValue<boolean>(CopilotAutoModeTiersEnabledSettingId)) === true;
+				},
+				registerTriggers: (store, push) => {
+					this._pushOnSettingChange(store, push, CopilotAutoModeTiersEnabledSettingId);
+					store.add(this._assignmentService.onDidRefetchAssignments(push));
+				},
+			},
+			{
+				key: CopilotCliConfigKey.AutoModeTierOverride,
+				computeValue: () => this._configurationService.getValue<string | null>(CopilotAutoModeTierOverrideSettingId) ?? '',
+				registerTriggers: (store, push) => this._pushOnSettingChange(store, push, CopilotAutoModeTierOverrideSettingId),
 			},
 			{
 				key: CopilotCliConfigKey.SubagentModelGuidance,
@@ -99,6 +117,11 @@ export class AgentHostCopilotCliSettingsContribution extends Disposable implemen
 				this._forwarder.stop();
 			}
 		}));
+	}
+
+	private _getConfiguredAutoModeTiers(): boolean | undefined {
+		const setting = this._configurationService.inspect<boolean>(CopilotAutoModeTiersEnabledSettingId);
+		return setting.policyValue ?? setting.memoryValue ?? (isConfigured(setting) ? setting.value : undefined);
 	}
 
 	private _pushOnSettingChange(store: DisposableStore, push: () => void, settingId: string): void {

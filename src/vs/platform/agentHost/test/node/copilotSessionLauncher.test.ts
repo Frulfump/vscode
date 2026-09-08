@@ -1125,10 +1125,7 @@ suite('resolveCopilotReasoningEffort', () => {
 	});
 });
 
-/**
- * The Auto model's routing profile ("Optimize for"): only the `auto` entry routes per turn, and the
- * host's `autoModeTiers` gate decides whether the profile ever reaches the runtime.
- */
+/** Auto's "Optimize for" preference shares the extension's override and picker gate. */
 suite('getCopilotAutoTier', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -1139,14 +1136,14 @@ suite('getCopilotAutoTier', () => {
 				getCopilotAutoTier({ id: 'auto', config: { tier: 'intelligence' } }),
 				// The picker's default is a real selection, forwarded like any other.
 				getCopilotAutoTier({ id: 'auto', config: { tier: 'balance' } }),
-				// A retired tier name is not a runtime wire value, so sending it would be rejected.
+				// Retired selections are translated before they reach the runtime.
 				getCopilotAutoTier({ id: 'auto', config: { tier: 'max' } }),
 				getCopilotAutoTier({ id: 'auto' }),
 				// A profile left on a concrete model by an earlier Auto selection.
 				getCopilotAutoTier({ id: 'gpt-5', config: { tier: 'efficiency' } }),
 				getCopilotAutoTier(undefined),
 			],
-			['intelligence', 'balance', undefined, undefined, undefined, undefined]
+			['intelligence', 'balance', 'intelligence', undefined, undefined, undefined]
 		);
 	});
 
@@ -1159,22 +1156,28 @@ suite('getCopilotAutoTier', () => {
 		);
 	});
 
-	test('only forwards a profile while the gate is on', () => {
+	test('resolves the override before gated picker preferences', () => {
 		const log = new NullLogService();
 		const model: ModelSelection = { id: 'auto', config: { tier: 'efficiency' } };
-		const configOf = (autoModeTiers: boolean | undefined): Pick<IAgentConfigurationService, 'getRootValue'> =>
-			({ getRootValue: (_schema, key) => (key === CopilotCliConfigKey.AutoModeTiers ? autoModeTiers : undefined) as never });
-
+		const configOf = (autoModeTiers: boolean | undefined, autoModeTierOverride?: string): Pick<IAgentConfigurationService, 'getRootValue'> => ({
+			getRootValue: (schema, key) => {
+				const value = copilotCliConfigSchema.values({ autoModeTiers, autoModeTierOverride })[key];
+				return schema.validate(key, value) ? value : undefined;
+			},
+		});
 		assert.deepStrictEqual(
 			[
 				resolveCopilotAutoTier(model, configOf(true), log, 's1'),
-				// A profile persisted while the gate was on must not survive turning it off: the runtime
-				// rejects unknown `capi` fields, so an older runtime would fail the session outright.
+				// A saved selection must not bypass disabling the picker.
 				resolveCopilotAutoTier(model, configOf(false), log, 's1'),
 				resolveCopilotAutoTier(model, configOf(undefined), log, 's1'),
 				resolveCopilotAutoTier({ id: 'gpt-5', config: { tier: 'efficiency' } }, configOf(true), log, 's1'),
+				resolveCopilotAutoTier(model, configOf(true, 'intelligence'), log, 's1'),
+				resolveCopilotAutoTier(model, configOf(false, 'balance'), log, 's1'),
+				resolveCopilotAutoTier(model, configOf(true, 'fast'), log, 's1'),
+				resolveCopilotAutoTier({ id: 'gpt-5' }, configOf(true, 'intelligence'), log, 's1'),
 			],
-			['efficiency', undefined, undefined, undefined]
+			['efficiency', undefined, undefined, undefined, 'intelligence', 'balance', 'efficiency', undefined]
 		);
 	});
 });
@@ -1525,7 +1528,7 @@ suite('CopilotSessionLauncher auto tier', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	/** Launches a session and returns the `capi` options the SDK was called with. */
-	async function capiOptionsFor(kind: 'create' | 'resume' | 'fallback', model: ModelSelection | undefined, enabled = true): Promise<SessionConfig['capi'][]> {
+	async function capiOptionsFor(kind: 'create' | 'resume' | 'fallback', model: ModelSelection | undefined, enabled = true, override?: string): Promise<SessionConfig['capi'][]> {
 		const capiCalls: SessionConfig['capi'][] = [];
 		const session = {
 			sessionId: 'session-1',
@@ -1546,7 +1549,10 @@ suite('CopilotSessionLauncher auto tier', () => {
 				return session;
 			},
 		};
-		const launcher = createTestLauncher(undefined, { [CopilotCliConfigKey.AutoModeTiers]: enabled });
+		const launcher = createTestLauncher(undefined, {
+			[CopilotCliConfigKey.AutoModeTiers]: enabled,
+			[CopilotCliConfigKey.AutoModeTierOverride]: override,
+		});
 		const base = {
 			client,
 			sessionId: 'session-1',
@@ -1571,7 +1577,7 @@ suite('CopilotSessionLauncher auto tier', () => {
 		return capiCalls;
 	}
 
-	test('resolves the selected preference behind the gate when creating a session', async () => {
+	test('resolves the override and gated picker preference when creating a session', async () => {
 		const model: ModelSelection = { id: 'auto', config: { tier: 'intelligence' } };
 		assert.deepStrictEqual(
 			[
@@ -1581,20 +1587,30 @@ suite('CopilotSessionLauncher auto tier', () => {
 				await capiOptionsFor('create', { id: 'gpt-5', config: { tier: 'intelligence' } }),
 				await capiOptionsFor('create', { id: 'auto', config: { tier: 'max' } }),
 				await capiOptionsFor('create', undefined),
+				await capiOptionsFor('create', model, false, 'balance'),
+				await capiOptionsFor('create', undefined, false, 'balance'),
 			],
-			[[{ autoTier: 'intelligence' }], [undefined], [undefined], [undefined], [undefined], [undefined]]
+			[
+				[{ autoTier: 'intelligence' }], [undefined], [undefined], [undefined], [{ autoTier: 'intelligence' }], [undefined],
+				[{ autoTier: 'balance' }], [{ autoTier: 'balance' }],
+			]
 		);
 	});
 
-	test('preserves runtime routing state on resume and resolves the preference for an empty-session fallback', async () => {
+	test('preserves runtime routing state on resume unless overridden, and handles empty-session fallback', async () => {
 		const model: ModelSelection = { id: 'auto', config: { tier: 'efficiency' } };
 		assert.deepStrictEqual(
 			[
 				await capiOptionsFor('resume', model),
 				await capiOptionsFor('fallback', model),
 				await capiOptionsFor('fallback', model, false),
+				await capiOptionsFor('resume', model, false, 'intelligence'),
+				await capiOptionsFor('fallback', model, false, 'intelligence'),
 			],
-			[[undefined], [undefined, { autoTier: 'efficiency' }], [undefined, undefined]]
+			[
+				[undefined], [undefined, { autoTier: 'efficiency' }], [undefined, undefined],
+				[{ autoTier: 'intelligence' }], [{ autoTier: 'intelligence' }, { autoTier: 'intelligence' }],
+			]
 		);
 	});
 });

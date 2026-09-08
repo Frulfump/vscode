@@ -11551,7 +11551,7 @@ suite('CopilotAgent', () => {
 			}
 		});
 
-		test('changeModel applies Auto routing preferences only to the targeted chat while enabled', async () => {
+		test('changeModel applies Auto preferences, overrides, and resets only to the targeted chat', async () => {
 			const { agent, configurationService } = createTestAgentContext(disposables, {
 				rootConfig: { [CopilotCliConfigKey.AutoModeTiers]: true },
 			});
@@ -11574,8 +11574,9 @@ suite('CopilotAgent', () => {
 				];
 
 				await agent.chats.changeModel(chatA, selections[0], exactChatContext(session, chatA));
-				configurationService.updateRootConfig({ [CopilotCliConfigKey.AutoModeTiers]: false });
+				configurationService.updateRootConfig({ [CopilotCliConfigKey.AutoModeTiers]: false, [CopilotCliConfigKey.AutoModeTierOverride]: 'balance' });
 				await agent.chats.changeModel(chatA, selections[1], exactChatContext(session, chatA));
+				configurationService.updateRootConfig({ [CopilotCliConfigKey.AutoModeTierOverride]: '' });
 				await agent.chats.changeModel(chatA, selections[2], exactChatContext(session, chatA));
 				configurationService.updateRootConfig({ [CopilotCliConfigKey.AutoModeTiers]: true });
 				await agent.chats.changeModel(chatA, selections[3], exactChatContext(session, chatA));
@@ -11589,8 +11590,8 @@ suite('CopilotAgent', () => {
 				}, {
 					aModels: [
 						{ id: 'auto', effort: undefined, tier: undefined, autoTier: 'intelligence' },
-						{ id: 'auto', effort: undefined, tier: undefined },
-						{ id: 'auto', effort: undefined, tier: undefined },
+						{ id: 'auto', effort: undefined, tier: undefined, autoTier: 'balance' },
+						{ id: 'auto', effort: undefined, tier: undefined, autoTier: null },
 						{ id: 'gpt-5', effort: undefined, tier: undefined },
 						{ id: 'auto', effort: undefined, tier: undefined, autoTier: null },
 					],

@@ -5020,8 +5020,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 				provisional.model = model;
 			} else {
 				const entry = current.target ?? await this._ensureResolvedChatSession(current);
-				// Omission preserves the SDK preference; null explicitly restores default Auto routing.
-				const autoTier = isAutoModel(model.id) && this._areAutoModeTiersEnabled()
+				// Clear stale SDK preferences when the picker is disabled or an override is removed.
+				const autoTier = isAutoModel(model.id)
 					? resolveCopilotAutoTier(model, this._configurationService, this._logService, current.configurationId) ?? null
 					: undefined;
 				await entry?.setModel(model.id, resolveCopilotReasoningEffort(model, this._configurationService, this._logService, current.configurationId), getCopilotContextTier(model, longContextWindow, freeLongContext), autoTier);
